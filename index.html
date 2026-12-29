@@ -1,0 +1,228 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>2K Playbook Board</title>
+<style>
+  *{box-sizing:border-box}
+  body{margin:0;background:#111;color:#eee;font:14px system-ui,sans-serif;display:flex;flex-direction:column;height:100vh}
+  header{display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:8px;background:#1c1c1c;border-bottom:1px solid #333}
+  button,select{background:#2c2c2c;color:#eee;border:1px solid #444;border-radius:6px;padding:6px 10px;cursor:pointer}
+  button:hover{background:#3a3a3a} button.on{background:#c9082a;border-color:#c9082a}
+  label{display:flex;align-items:center;gap:4px}
+  #main{flex:1;display:flex;min-height:0}
+  #wrap{flex:1;display:flex;align-items:center;justify-content:center;min-width:0;padding:6px}
+  svg{max-width:100%;max-height:100%;touch-action:none;user-select:none}
+  .tok{cursor:grab} .tok:active{cursor:grabbing}
+  aside{width:230px;background:#1c1c1c;border-left:1px solid #333;padding:8px;overflow:auto}
+  #frames{display:flex;flex-direction:column;gap:4px}
+  .fr{display:flex;gap:4px} .fr button:first-child{flex:1;text-align:left}
+  .hint{color:#999;font-size:12px;margin-top:8px;line-height:1.4}
+  h4{margin:10px 0 4px}
+</style>
+</head>
+<body>
+<header>
+  <button id="half">Half court</button>
+  <button id="cover" class="on">Coverage</button>
+  <button id="assign" class="on">Assignments</button>
+  <button id="auto">Auto-rotate D</button>
+  <button id="snap" class="on">Snap</button>
+  <button id="trails" class="on">Trails</button>
+  <label>Reach ft <input id="reach" type="range" min="2" max="8" step="0.5" value="4"><span id="reachV">4</span></label>
+  <label>Speed s/frame <input id="dur" type="range" min="0.4" max="4" step="0.2" value="1.2"><span id="durV">1.2</span></label>
+  <button id="play">▶ Play</button>
+  <button id="reset">Reset</button>
+  <button id="save">Export</button>
+  <button id="load">Import</button>
+</header>
+<div id="main">
+  <div id="wrap"><svg id="svg"></svg></div>
+  <aside>
+    <b>Frames</b>
+    <div style="display:flex;gap:4px;margin:6px 0"><button id="addF">+ Save frame</button><button id="upF">Update</button></div>
+    <div id="frames"></div>
+    <h4>Assign defender</h4>
+    <div class="hint">Double-click a defender (red/white), then click an offensive player to link them. Double-click defender again to clear. With Auto-rotate D on, defenders hold their man at a gap while you move offense.</div>
+    <h4>Scale</h4>
+    <div class="hint">Court is true 1:1 (94×50 ft, 3pt 23.75 ft / 22 ft corners, lane 16×19 ft). Rings show the defender contest reach (2K: about 4 ft for on-ball contests, ~3 ft help). Adjust with the slider. Screen = 1 ft = 1 unit; every 5 ft grid dot shown.</div>
+    <div class="hint">Shortcuts: Space play, S save frame, H half court.</div>
+  </aside>
+</div>
+<input type="file" id="file" hidden accept=".json">
+<script>
+const NS="http://www.w3.org/2000/svg", FT=10, L=94, W=50, PAD=2;
+const svg=document.getElementById('svg');
+const $=id=>document.getElementById(id);
+const el=(t,a={},p=svg)=>{const e=document.createElementNS(NS,t);for(const k in a)e.setAttribute(k,a[k]);p.appendChild(e);return e};
+const S={half:true,cover:true,assign:true,auto:false,snap:true,trails:true,reach:4,dur:1.2};
+const OFF=[['PG',20,25],['SG',27,10],['SF',27,40],['PF',33,18],['C',33,32]];
+const DEF=[['PG',23,25],['SG',30,12],['SF',30,38],['PF',36,20],['C',36,30]];
+let players=[],ball,frames=[],links={},sel=null,playing=false,raf=0,trailPts=[];
+
+function init(){
+  players=[];
+  OFF.forEach((p,i)=>players.push({id:'O'+i,team:'o',label:p[0],x:p[1],y:p[2]}));
+  DEF.forEach((p,i)=>players.push({id:'D'+i,team:'d',label:p[0],x:p[1],y:p[2]}));
+  ball={x:21,y:25};
+  links={};for(let i=0;i<5;i++)links['D'+i]='O'+i;
+  frames=[];trailPts=[];
+}
+// court is drawn in feet, baseline at x=0, hoop at x=5.25
+function court(g){
+  const hoopX=5.25,line={stroke:'#fff','stroke-width':.2,fill:'none'};
+  const draw=(flip)=>{
+    const gg=el('g',flip?{transform:`translate(${L},0) scale(-1,1)`}:{},g);
+    el('rect',{x:0,y:19,width:19,height:12,...line},gg);
+    el('circle',{cx:19,cy:25,r:6,...line},gg);
+    el('circle',{cx:hoopX,cy:25,r:.75,stroke:'#f60','stroke-width':.25,fill:'none'},gg);
+    el('line',{x1:4,y1:22,x2:4,y2:28,...line},gg);
+    el('path',{d:`M${hoopX},${25-4} A4,4 0 0 1 ${hoopX},${25+4}`,...line},gg);
+    // 3pt: corners 3 ft from sideline at 22ft, arc 23.75 ft
+    const cx=Math.sqrt(23.75**2-22**2);
+    el('path',{d:`M0,3 L${hoopX+cx},3 A23.75,23.75 0 0 1 ${hoopX+cx},47 L0,47`,...line},gg);
+  };
+  draw(false);draw(true);
+  el('line',{x1:47,y1:0,x2:47,y2:50,stroke:'#fff','stroke-width':.2},g);
+  el('circle',{cx:47,cy:25,r:6,stroke:'#fff','stroke-width':.2,fill:'none'},g);
+}
+let gLayer,tokLayer;
+function build(){
+  svg.innerHTML='';
+  const w=S.half?47:L;
+  svg.setAttribute('viewBox',`${-PAD} ${-PAD} ${w+PAD*2} ${W+PAD*2}`);
+  svg.style.aspectRatio=`${w+PAD*2}/${W+PAD*2}`;
+  svg.style.height='100%';
+  el('rect',{x:-PAD,y:-PAD,width:w+PAD*2,height:W+PAD*2,fill:'#b8803f'},svg);
+  el('rect',{x:0,y:0,width:L,height:W,fill:'#c58b47',stroke:'#fff','stroke-width':.25},svg);
+  const g=el('g',{});court(g);
+  for(let x=5;x<w;x+=5)for(let y=5;y<W;y+=5)el('circle',{cx:x,cy:y,r:.12,fill:'rgba(0,0,0,.25)'},svg);
+  gLayer=el('g',{});tokLayer=el('g',{});
+  svg.appendChild(gLayer);svg.appendChild(tokLayer);
+  draw();
+}
+function bgOf(p){return p.team==='o'?'#c9082a':'#fff'}
+function fgOf(p){return p.team==='o'?'#fff':'#111'}
+function draw(){
+  gLayer.innerHTML='';tokLayer.innerHTML='';
+  const byId=Object.fromEntries(players.map(p=>[p.id,p]));
+  if(S.trails)for(const t of trailPts){el('circle',{cx:t.x,cy:t.y,r:.25,fill:t.c,opacity:.5},gLayer)}
+  if(S.assign)for(const d in links){
+    const a=byId[d],b=byId[links[d]];
+    el('line',{x1:a.x,y1:a.y,x2:b.x,y2:b.y,stroke:'#ffd400','stroke-width':.25,'stroke-dasharray':'.8 .6',opacity:.8},gLayer);
+  }
+  if(S.cover)for(const p of players){
+    if(p.team==='d')el('circle',{cx:p.x,cy:p.y,r:S.reach,fill:'rgba(80,160,255,.18)',stroke:'#5aa0ff','stroke-width':.12},gLayer);
+  }
+  for(const p of players){
+    const g=el('g',{class:'tok',transform:`translate(${p.x},${p.y})`},tokLayer);
+    el('circle',{r:1.9,fill:bgOf(p),stroke:p.id===sel?'#ffd400':'#000','stroke-width':p.id===sel?.5:.25},g);
+    const t=el('text',{'text-anchor':'middle',y:.7,'font-size':1.9,'font-weight':700,fill:fgOf(p),'pointer-events':'none'},g);
+    t.textContent=p.label;
+    bind(g,p);
+  }
+  const bg=el('g',{class:'tok',transform:`translate(${ball.x},${ball.y})`},tokLayer);
+  el('circle',{r:1.05,fill:'#e66a00',stroke:'#000','stroke-width':.2},bg);
+  el('path',{d:'M-1,0H1M0,-1V1',stroke:'#000','stroke-width':.12},bg);
+  bind(bg,ball);
+}
+function pt(e){const p=svg.createSVGPoint();p.x=e.clientX;p.y=e.clientY;return p.matrixTransform(svg.getScreenCTM().inverse())}
+const clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
+function bind(g,obj){
+  g.addEventListener('pointerdown',e=>{
+    if(playing)return;
+    if(S.assign&&sel&&obj.team==='o'){links[sel]=obj.id;sel=null;draw();return}
+    g.setPointerCapture(e.pointerId);
+    const o=pt(e),sx=obj.x,sy=obj.y;
+    const mv=ev=>{
+      const c=pt(ev);let x=sx+c.x-o.x,y=sy+c.y-o.y;
+      if(S.snap){x=Math.round(x);y=Math.round(y)}
+      obj.x=clamp(x,0,S.half?47:L);obj.y=clamp(y,0,W);
+      if(S.auto&&obj.team==='o')rotate();
+      trail(obj);draw();
+    };
+    const up=()=>{g.removeEventListener('pointermove',mv);g.removeEventListener('pointerup',up)};
+    g.addEventListener('pointermove',mv);g.addEventListener('pointerup',up);
+  });
+  g.addEventListener('dblclick',()=>{
+    if(obj.team!=='d')return;
+    if(sel===obj.id){delete links[obj.id];sel=null}else sel=obj.id;
+    draw();
+  });
+}
+function trail(o){if(o===ball||o.team)trailPts.push({x:o.x,y:o.y,c:o===ball?'#e66a00':bgOf(o)==='#fff'?'#fff':'#ff6b81'});if(trailPts.length>600)trailPts.shift()}
+// defender sits between his man and the hoop, ~3 ft off
+function rotate(){
+  const hoop=S.half?{x:5.25,y:25}:{x:5.25,y:25};
+  for(const d in links){
+    const D=players.find(p=>p.id===d),O=players.find(p=>p.id===links[d]);
+    const dx=hoop.x-O.x,dy=hoop.y-O.y,m=Math.hypot(dx,dy)||1;
+    D.x=O.x+dx/m*3;D.y=O.y+dy/m*3;
+  }
+}
+// frames
+const snapshot=()=>({p:Object.fromEntries(players.map(p=>[p.id,[p.x,p.y]])),b:[ball.x,ball.y]});
+function apply(f){players.forEach(p=>{[p.x,p.y]=f.p[p.id]});[ball.x,ball.y]=f.b}
+function renderFrames(){
+  const c=$('frames');c.innerHTML='';
+  frames.forEach((f,i)=>{
+    const r=document.createElement('div');r.className='fr';
+    const a=document.createElement('button');a.textContent='Frame '+(i+1);a.onclick=()=>{apply(f);draw()};
+    const b=document.createElement('button');b.textContent='✕';b.onclick=()=>{frames.splice(i,1);renderFrames()};
+    r.append(a,b);c.append(r);
+  });
+}
+let cur=-1;
+$('addF').onclick=addFrame;
+function addFrame(){frames.push(snapshot());cur=frames.length-1;renderFrames()}
+$('upF').onclick=()=>{if(cur>=0&&frames[cur]){frames[cur]=snapshot()}};
+function play(){
+  if(playing){playing=false;cancelAnimationFrame(raf);$('play').textContent='▶ Play';return}
+  if(frames.length<2){alert('Save at least 2 frames first.');return}
+  playing=true;$('play').textContent='■ Stop';trailPts=[];
+  let i=0,t0=performance.now();
+  const ease=t=>t<.5?2*t*t:1-Math.pow(-2*t+2,2)/2;
+  const step=now=>{
+    if(!playing)return;
+    const t=(now-t0)/(S.dur*1000);
+    const a=frames[i],b=frames[i+1];
+    const k=ease(Math.min(t,1));
+    players.forEach(p=>{p.x=a.p[p.id][0]+(b.p[p.id][0]-a.p[p.id][0])*k;p.y=a.p[p.id][1]+(b.p[p.id][1]-a.p[p.id][1])*k});
+    ball.x=a.b[0]+(b.b[0]-a.b[0])*k;ball.y=a.b[1]+(b.b[1]-a.b[1])*k;
+    if(S.auto)rotate();
+    players.forEach(trail);trail(ball);
+    draw();
+    if(t>=1){i++;t0=now;if(i>=frames.length-1){playing=false;$('play').textContent='▶ Play';return}}
+    raf=requestAnimationFrame(step);
+  };
+  apply(frames[0]);raf=requestAnimationFrame(step);
+}
+function tog(id,k,cb){$(id).onclick=()=>{S[k]=!S[k];$(id).classList.toggle('on',S[k]);if(cb)cb();else draw()}}
+tog('cover','cover');tog('assign','assign');tog('snap','snap');tog('trails','trails');
+tog('auto','auto',()=>{if(S.auto)rotate();draw()});
+$('half').onclick=()=>{S.half=!S.half;$('half').textContent=S.half?'Half court':'Full court';build()};
+$('reach').oninput=e=>{S.reach=+e.target.value;$('reachV').textContent=S.reach;draw()};
+$('dur').oninput=e=>{S.dur=+e.target.value;$('durV').textContent=S.dur};
+$('play').onclick=play;
+$('reset').onclick=()=>{playing=false;init();renderFrames();draw()};
+$('save').onclick=()=>{
+  const a=document.createElement('a');
+  a.href=URL.createObjectURL(new Blob([JSON.stringify({frames,links,cur:snapshot()})],{type:'application/json'}));
+  a.download='play.json';a.click();
+};
+$('load').onclick=()=>$('file').click();
+$('file').onchange=async e=>{
+  try{const d=JSON.parse(await e.target.files[0].text());frames=d.frames;links=d.links;apply(d.cur);renderFrames();draw()}
+  catch{alert('Invalid file')}
+};
+addEventListener('keydown',e=>{
+  if(e.target.tagName==='INPUT')return;
+  if(e.code==='Space'){e.preventDefault();play()}
+  else if(e.key==='s')addFrame();
+  else if(e.key==='h')$('half').click();
+});
+init();build();addFrame();
+</script>
+</body>
+</html>
